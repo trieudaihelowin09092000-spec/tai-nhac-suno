@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Tải nhạc Suno - MP3 / WAV</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+    min-height: 100vh;
+    background: linear-gradient(160deg, #1a1033 0%, #2d1b69 55%, #0f0c29 100%);
+    color: #fff;
+    display: flex; align-items: center; justify-content: center;
+    padding: 24px 16px;
+  }
+  .card {
+    width: 100%; max-width: 520px;
+    background: rgba(255,255,255,0.07);
+    border: 1px solid rgba(255,255,255,0.15);
+    border-radius: 20px;
+    padding: 32px 28px;
+    box-shadow: 0 20px 60px rgba(0,0,0,0.5);
+    backdrop-filter: blur(8px);
+  }
+  h1 { font-size: 26px; text-align: center; margin-bottom: 6px; }
+  .sub { text-align: center; color: #c9b8ff; font-size: 14px; margin-bottom: 24px; }
+  label { display: block; font-size: 14px; margin: 14px 0 6px; color: #e6dcff; }
+  input[type=text], select {
+    width: 100%; padding: 12px 14px; font-size: 15px;
+    border-radius: 10px; border: 1px solid rgba(255,255,255,0.25);
+    background: rgba(0,0,0,0.35); color: #fff; outline: none;
+  }
+  input[type=text]:focus, select:focus { border-color: #a78bfa; }
+  select option { color: #111; }
+  button {
+    width: 100%; margin-top: 22px; padding: 14px;
+    font-size: 16px; font-weight: 700; cursor: pointer;
+    border: none; border-radius: 12px; color: #fff;
+    background: linear-gradient(90deg, #7c3aed, #db2777);
+  }
+  button:disabled { opacity: 0.6; cursor: wait; }
+  #msg { margin-top: 16px; font-size: 14px; text-align: center; min-height: 20px; }
+  .ok { color: #86efac; } .err { color: #fca5a5; }
+  .note { margin-top: 18px; font-size: 12px; color: #9d8fd0; text-align: center; line-height: 1.6; }
+</style>
+</head>
+<body>
+<div class="card">
+  <h1>🎵 Tải nhạc Suno</h1>
+  <p class="sub">Dán link bài hát Suno rồi tải MP3 / WAV</p>
+  <label for="url">Link bài hát Suno</label>
+  <input id="url" type="text" placeholder="https://suno.com/s/... hoặc https://suno.com/song/...">
+  <label for="fmt">Định dạng</label>
+  <select id="fmt">
+    <option value="mp3">MP3</option>
+    <option value="wav">WAV</option>
+  </select>
+  <button id="btn" onclick="tai()">⬇ Tải xuống</button>
+  <div id="msg"></div>
+  <p class="note">Không cần đăng nhập Suno, không tốn lượt tải của tài khoản.<br>Chỉ tải bài hát của bạn hoặc bài bạn có quyền sử dụng.</p>
+</div>
+<script>
+async function tai() {
+  const url = document.getElementById('url').value.trim();
+  const fmt = document.getElementById('fmt').value;
+  const msg = document.getElementById('msg');
+  const btn = document.getElementById('btn');
+  if (!url) { msg.textContent = 'Vui lòng dán link Suno.'; msg.className = 'err'; return; }
+  msg.textContent = 'Đang tải, vui lòng chờ...'; msg.className = '';
+  btn.disabled = true; btn.textContent = 'Đang tải...';
+  try {
+    const res = await fetch('/download', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url, format: fmt })
+    });
+    if (!res.ok) {
+      let detail = 'Tải thất bại.';
+      try { detail = (await res.json()).detail || detail; } catch (e) {}
+      throw new Error(detail);
+    }
+    const blob = await res.blob();
+    const cd = res.headers.get('Content-Disposition') || '';
+    let name = 'suno-track.' + fmt;
+    const m = cd.match(/filename="?([^"]+)"?/);
+    if (m) name = m[1];
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = name;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    msg.textContent = 'Đã tải xong: ' + name;
+    msg.className = 'ok';
+  } catch (e) {
+    msg.textContent = 'Lỗi: ' + e.message;
+    msg.className = 'err';
+  } finally {
+    btn.disabled = false; btn.textContent = '⬇ Tải xuống';
+  }
+}
+</script>
+</body>
+</html>
