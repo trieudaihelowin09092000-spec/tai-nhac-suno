@@ -1,162 +1,465 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Web tai nhac Suno - dan link, tai MP3/WAV. Chay: uvicorn app:app --host 0.0.0.0 --port 7860"""
+"""Web tai nhac Suno v2 - dang ky/dang nhap, xem truoc loi bai hat,
+mo khoa vinh vien 200K qua PayOS. Chay: uvicorn app:app --port 7860"""
 import base64
 import hashlib
+import hmac
 import io
+import os
+import random
 import re
+import secrets
 import subprocess
 import tempfile
+import threading
+import time
 from pathlib import Path
 from urllib.parse import urlparse
 
 import requests
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
+from fastapi import Depends, FastAPI, Header, HTTPException, Request
+from fastapi.responses import HTMLResponse, StreamingResponse
 from pydantic import BaseModel
+from sqlalchemy import (Boolean, Column, DateTime, ForeignKey, Integer,
+                        String, create_engine, func)
+from sqlalchemy.orm import declarative_base, sessionmaker
 
-INDEX_PATH = Path(__file__).parent / "index.html"
+# ---------------- Cau hinh ----------------
+BASE_DIR = Path(__file__).resolve().parent
+BASE_URL = os.environ.get("BASE_URL", "https://tai-nhac-suno.onrender.com").rstrip("/")
+PRICE_VND = 200_000
+PAYOS_CLIENT_ID = os.environ.get("PAYOS_CLIENT_ID", "")
+PAYOS_API_KEY = os.environ.get("PAYOS_API_KEY", "")
+PAYOS_CHECKSUM_KEY = os.environ.get("PAYOS_CHECKSUM_KEY", "")
+PAYOS_API = "https://api-merchant.payos.vn"
 
-app = FastAPI(title="Tai nhac Suno")
+DATABASE_URL = os.environ.get("DATABASE_URL", "")
+if DATABASE_URL.startswith("postgres://"):
+    DATABASE_URL = "postgresql+psycopg://" + DATABASE_URL[len("postgres://"):]
+elif DATABASE_URL.startswith("postgresql://"):
+    DATABASE_URL = "postgresql+psycopg://" + DATABASE_URL[len("postgresql://"):]
+if not DATABASE_URL:
+    DATABASE_URL = f"sqlite:///{BASE_DIR / 'app.db'}"
+engine = create_engine(DATABASE_URL, pool_pre_ping=True)
+SessionLocal = sessionmaker(bind=engine)
+Base = declarative_base()
 
 
-@app.get("/", response_class=HTMLResponse)
-def index():
-    return INDEX_PATH.read_text(encoding="utf-8")
+class User(Base):
+    __tablename__ = "users"
+    id = Column(Integer, primary_key=True)
+    username = Column(String(64), unique=True, index=True, nullable=False)
+    phone = Column(String(20), nullable=False)
+    password_hash = Column(String(256), nullable=False)
+    is_paid = Column(Boolean, default=False, nullable=False)
+    created_at = Column(DateTime, server_default=func.now())
 
 
-@app.get("/healthz")
-def healthz():
+class SessionRow(Base):
+    __tablename__ = "sessions"
+    token = Column(String(64), primary_key=True)
+    user_id = Column(Integer, ForeignKey("users.id"), index=True, nullable=False)
+    created_at = Column(DateTime, server_default=func.now())
+
+
+class Order(Base):
+    __tablename__ = "orders"
+    order_code = Column(Integer, primary_key=True)
+    user_id = Column(Integer, ForeignKey("users.id"), index=True, nullable=False)
+    amount = Column(Integer, nullable=False)
+    status = Column(String(20), default="PENDING", nullable=False)
+    created_at = Column(DateTime, server_default=func.now())
+    paid_at = Column(DateTime, nullable=True)
+
+
+Base.metadata.create_all(engine)
+
+# ---------------- Suno core ----------------
+CLIP_API = "https://studio-api.prod.suno.com/api/clip/{id}"
+RIGHTS_API = "https://studio-api.prod.suno.com/api/mango/rights"
+HEADERS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
+BAD_CHARS = r'[<>:"/\\|?*\x00-\x1f]'
+
+app = FastAPI(title="Suno Downloader")
+
+
+def resolve_clip_id(session, url):
+    host = (urlparse(url).hostname or "").lower()
+    if host != "suno.com" and not host.endswith(".suno.com"):
+        raise HTTPException(400, "Link này không phải của Suno.")
+    resp = session.get(url, headers=HEADERS, timeout=30)
+    resp.raise_for_status()
+    match = re.search(r"/song/([0-9a-f-]{36})", resp.url, re.IGNORECASE)
+    if not match:
+        raise HTTPException(400, "Không tìm thấy mã bài hát trong link.")
+    return match.group(1)
+
+
+def get_clip(session, clip_id):
+    resp = session.get(CLIP_API.format(id=clip_id), headers=HEADERS, timeout=30)
+    resp.raise_for_status()
+    data = resp.json()
+    media_urls = data.get("media_urls") or []
+    media_url = media_urls[0].get("url") if media_urls else None
+    if not media_url:
+        raise HTTPException(404, "Bài này không có media tải được (có thể đã bị gỡ).")
+    return data, media_url
+
+
+def unwrap(wrapped_value, content_id, guest_token):
+    encrypted = base64.b64decode(wrapped_value)
+    user_key = hashlib.sha256(guest_token.encode()).digest()
+    return AESGCM(user_key).decrypt(encrypted[:12], encrypted[12:], content_id.encode())
+
+
+def get_key_iv(session, content_id):
+    resp = session.post(
+        RIGHTS_API,
+        json={"content_params": {"content_id": content_id, "content_type": "clip"}},
+        headers=HEADERS, timeout=30,
+    )
+    resp.raise_for_status()
+    data = resp.json()
+    return unwrap(data["key"], content_id, data["glt"]), unwrap(data["iv"], content_id, data["glt"])
+
+
+def fetch_decrypted(session, media_url, key, iv):
+    decryptor = Cipher(algorithms.AES(key), modes.CTR(iv)).decryptor()
+    buf = io.BytesIO()
+    with session.get(media_url, headers=HEADERS, stream=True, timeout=180) as resp:
+        resp.raise_for_status()
+        for chunk in resp.iter_content(chunk_size=64 * 1024):
+            if chunk:
+                buf.write(decryptor.update(chunk))
+    buf.write(decryptor.finalize())
+    return buf.getvalue()
+
+
+def convert(raw_bytes, audio_format):
+    codec_args = (["-codec:a", "libmp3lame", "-b:a", "320k"]
+                  if audio_format == "mp3" else ["-codec:a", "pcm_s16le"])
+    with tempfile.NamedTemporaryFile(suffix=".m4a", delete=False) as src:
+        src.write(raw_bytes)
+        src_path = src.name
+    out_path = src_path + "." + audio_format
+    try:
+        subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+                        "-i", src_path, "-vn", *codec_args, out_path], check=True)
+        return Path(out_path).read_bytes()
+    finally:
+        Path(src_path).unlink(missing_ok=True)
+        Path(out_path).unlink(missing_ok=True)
+
+
+def safe_filename(value):
+    return re.sub(BAD_CHARS, "_", value).strip(" .") or "suno-song"
+
+
+# ---------------- Auth ----------------
+def hash_password(password, salt=None):
+    salt = salt or secrets.token_hex(16)
+    digest = hashlib.pbkdf2_hmac("sha256", password.encode(), salt.encode(), 200_000)
+    return f"{salt}${digest.hex()}"
+
+
+def check_password(password, stored):
+    try:
+        salt, _ = stored.split("$", 1)
+    except ValueError:
+        return False
+    return hmac.compare_digest(hash_password(password, salt), stored)
+
+
+def current_user(authorization: str = Header(default="")):
+    token = authorization.removeprefix("Bearer ").strip()
+    if not token:
+        raise HTTPException(401, "Bạn chưa đăng nhập.")
+    db = SessionLocal()
+    try:
+        row = db.get(SessionRow, token)
+        if not row:
+            raise HTTPException(401, "Phiên đăng nhập hết hạn, hãy đăng nhập lại.")
+        user = db.get(User, row.user_id)
+        if not user:
+            raise HTTPException(401, "Tài khoản không tồn tại.")
+        return {"id": user.id, "username": user.username,
+                "phone": user.phone, "is_paid": bool(user.is_paid)}
+    finally:
+        db.close()
+
+
+def user_json(user):
+    return {"username": user["username"], "phone": user["phone"],
+            "is_paid": user["is_paid"], "price": PRICE_VND}
+
+
+class AuthRequest(BaseModel):
+    username: str
+    password: str
+    phone: str = ""
+
+
+@app.post("/api/auth/register")
+def register(req: AuthRequest):
+    username = req.username.strip()
+    phone = re.sub(r"\D", "", req.phone or "")
+    if not re.fullmatch(r"[A-Za-z0-9_]{3,30}", username):
+        raise HTTPException(400, "Tên đăng nhập cần 3-30 ký tự (chữ, số, dấu _).")
+    if not re.fullmatch(r"0\d{9,10}", phone):
+        raise HTTPException(400, "Số điện thoại chưa đúng (bắt đầu bằng 0, 10-11 số).")
+    if len(req.password) < 6:
+        raise HTTPException(400, "Mật khẩu cần ít nhất 6 ký tự.")
+    db = SessionLocal()
+    try:
+        exists = db.query(User).filter(func.lower(User.username) == username.lower()).first()
+        if exists:
+            raise HTTPException(400, "Tên đăng nhập này đã có người dùng.")
+        user = User(username=username, phone=phone,
+                    password_hash=hash_password(req.password))
+        db.add(user)
+        db.commit()
+        token = secrets.token_urlsafe(32)
+        db.add(SessionRow(token=token, user_id=user.id))
+        db.commit()
+        return {"token": token, "user": user_json(
+            {"username": user.username, "phone": user.phone, "is_paid": False})}
+    finally:
+        db.close()
+
+
+@app.post("/api/auth/login")
+def login(req: AuthRequest):
+    db = SessionLocal()
+    try:
+        user = db.query(User).filter(
+            func.lower(User.username) == req.username.strip().lower()).first()
+        if not user or not check_password(req.password, user.password_hash):
+            raise HTTPException(401, "Sai tên đăng nhập hoặc mật khẩu.")
+        token = secrets.token_urlsafe(32)
+        db.add(SessionRow(token=token, user_id=user.id))
+        db.commit()
+        return {"token": token, "user": user_json(
+            {"username": user.username, "phone": user.phone,
+             "is_paid": bool(user.is_paid)})}
+    finally:
+        db.close()
+
+
+@app.get("/api/auth/me")
+def me(user=Depends(current_user)):
+    return user_json(user)
+
+
+@app.post("/api/auth/logout")
+def logout(authorization: str = Header(default="")):
+    token = authorization.removeprefix("Bearer ").strip()
+    db = SessionLocal()
+    try:
+        row = db.get(SessionRow, token)
+        if row:
+            db.delete(row)
+            db.commit()
+    finally:
+        db.close()
     return {"ok": True}
 
 
-class DownloadReq(BaseModel):
+# ---------------- Xem truoc & tai nhac ----------------
+class PreviewRequest(BaseModel):
+    url: str
+
+
+@app.post("/api/preview")
+def preview(req: PreviewRequest, user=Depends(current_user)):
+    session = requests.Session()
+    try:
+        clip_id = resolve_clip_id(session, req.url.strip())
+        data, _media = get_clip(session, clip_id)
+    except HTTPException:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(502, f"Không lấy được thông tin bài hát: {exc}") from exc
+    md = data.get("metadata") or {}
+    return {
+        "clip_id": clip_id,
+        "title": data.get("title") or "Suno song",
+        "artist": data.get("display_name") or "",
+        "duration": md.get("duration"),
+        "lyrics": (md.get("prompt") or "").strip(),
+        "is_paid": user["is_paid"],
+    }
+
+
+class DownloadRequest(BaseModel):
     url: str
     format: str = "mp3"
 
 
-# ---- Giai ma Suno ----
-# Suno dung AES-GCM, key duoc sinh tu password mac dinh + salt co dinh.
-SUNO_PASSWORD = b"SunoMusic123!@#"
-SUNO_SALT = b"suno-salt-2024"
-
-
-def _derive_key() -> bytes:
-    # PBKDF2-HMAC-SHA256, 10000 vong -> key 32 byte cho AES-256-GCM
-    return hashlib.pbkdf2_hmac("sha256", SUNO_PASSWORD, SUNO_SALT, 10000, dklen=32)
-
-
-def decrypt_suno_audio(data: bytes) -> bytes:
-    """Thu giai ma AES-GCM. Neu khong phai du lieu ma hoa thi tra ve nguyen ban."""
-    # Format: [12 byte nonce][ciphertext + 16 byte tag]
-    if len(data) < 12 + 16:
-        return data
-    nonce, ct = data[:12], data[12:]
+@app.post("/api/download")
+def download(req: DownloadRequest, user=Depends(current_user)):
+    if not user["is_paid"]:
+        raise HTTPException(403, "Tài khoản chưa mở khóa. Hãy ủng hộ 200K để dùng vĩnh viễn.")
+    if req.format not in ("mp3", "wav"):
+        raise HTTPException(400, "Định dạng phải là mp3 hoặc wav.")
+    session = requests.Session()
     try:
-        return AESGCM(_derive_key()).decrypt(nonce, ct, None)
-    except Exception:
-        return data
-
-
-def aes_cbc_decrypt(data: bytes, key: bytes, iv: bytes) -> bytes:
-    cipher = Cipher(algorithms.AES(key), modes.CBC(iv))
-    dec = cipher.decryptor()
-    out = dec.update(data) + dec.finalize()
-    pad = out[-1]
-    if 0 < pad <= 16:
-        out = out[:-pad]
-    return out
-
-
-# ---- Lay thong tin bai hat tu Suno ----
-def fetch_track_info(url: str) -> dict:
-    """Lay audio_url + title tu trang Suno (khong can dang nhap)."""
-    headers = {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36",
-        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-        "Accept-Language": "en-US,en;q=0.9",
-    }
-    r = requests.get(url, headers=headers, timeout=30)
-    r.raise_for_status()
-    html = r.text
-
-    # Tim audio_url trong JSON nhung trong HTML
-    m = re.search(r'"audio_url"\s*:\s*"([^"]+)"', html)
-    if not m:
-        m = re.search(r'"audioUrl"\s*:\s*"([^"]+)"', html)
-    if not m:
-        m = re.search(r'(https://cdn[^"\'\s]+\.mp3[^"\'\s]*)', html)
-    if not m:
-        raise HTTPException(400, "Khong tim thay link audio trong trang Suno. Link co the sai hoac bai hat khong cong khai.")
-    audio_url = m.group(1).encode().decode("unicode_escape")
-
-    title = "suno-track"
-    mt = re.search(r'"title"\s*:\s*"([^"]+)"', html)
-    if mt:
-        title = mt.group(1)
-    else:
-        mt = re.search(r'<title>([^<]+)</title>', html)
-        if mt:
-            title = mt.group(1).strip().split("|")[0].strip()
-    return {"audio_url": audio_url, "title": title}
-
-
-BAD_CHARS = r'[<>:"/\\|?*\x00-\x1f]'
-
-
-def safe_filename(name: str) -> str:
-    name = re.sub(BAD_CHARS, "", name).strip().strip(".")
-    name = re.sub(r"\s+", " ", name)
-    return name[:120] or "suno-track"
-
-
-def download_bytes(url: str) -> bytes:
-    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36"}
-    with requests.get(url, headers=headers, timeout=120, stream=True) as r:
-        r.raise_for_status()
-        buf = io.BytesIO()
-        for chunk in r.iter_content(chunk_size=1 << 16):
-            if chunk:
-                buf.write(chunk)
-    return buf.getvalue()
-
-
-def convert_to_wav(mp3_bytes: bytes) -> bytes:
-    """Dung ffmpeg de doi MP3 -> WAV (neu co ffmpeg)."""
-    with tempfile.TemporaryDirectory() as td:
-        src, dst = Path(td) / "in.mp3", Path(td) / "out.wav"
-        src.write_bytes(mp3_bytes)
-        subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", str(src), str(dst)], check=True, timeout=120)
-        return dst.read_bytes()
-
-
-@app.post("/download")
-def download(req: DownloadReq):
-    fmt = req.format.lower().strip()
-    if fmt not in ("mp3", "wav"):
-        raise HTTPException(400, "format chi ho tro mp3 hoac wav")
-    url = req.url.strip()
-    if not url or urlparse(url).netloc not in ("suno.com", "www.suno.com"):
-        raise HTTPException(400, "Chi ho tro link suno.com")
-
-    info = fetch_track_info(url)
-    raw = download_bytes(info["audio_url"])
-    audio = decrypt_suno_audio(raw)
-
-    if fmt == "wav":
-        try:
-            audio = convert_to_wav(audio)
-        except Exception as e:
-            raise HTTPException(500, f"Khong doi duoc sang WAV (can ffmpeg): {e}")
-        media = "audio/wav"
-    else:
-        media = "audio/mpeg"
-
-    filename = f"{safe_filename(info['title'])}.{fmt}"
+        clip_id = resolve_clip_id(session, req.url.strip())
+        data, media_url = get_clip(session, clip_id)
+        key, iv = get_key_iv(session, clip_id)
+        raw = fetch_decrypted(session, media_url, key, iv)
+        audio = convert(raw, req.format)
+    except HTTPException:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(502, f"Tải thất bại: {exc}") from exc
+    title = data.get("title") or "Suno song"
+    filename = f"{safe_filename(title)}.{req.format}"
+    media_type = "audio/mpeg" if req.format == "mp3" else "audio/wav"
     return StreamingResponse(
-        io.BytesIO(audio),
-        media_type=media,
-        headers={"Content-Disposition": f'attachment; filename="{filename}"', "Content-Length": str(len(audio))},
-    )
+        io.BytesIO(audio), media_type=media_type,
+        headers={"Content-Disposition": f'attachment; filename="{filename}"',
+                 "X-Song-Title": requests.utils.quote(title)})
+
+
+# ---------------- PayOS ----------------
+def payos_sign(data_str):
+    return hmac.new(PAYOS_CHECKSUM_KEY.encode(), data_str.encode(),
+                    hashlib.sha256).hexdigest()
+
+
+def payos_headers():
+    return {"x-client-id": PAYOS_CLIENT_ID, "x-api-key": PAYOS_API_KEY,
+            "Content-Type": "application/json"}
+
+
+def mark_order_paid(order_code):
+    db = SessionLocal()
+    try:
+        order = db.get(Order, int(order_code))
+        if not order or order.status == "PAID":
+            return
+        order.status = "PAID"
+        order.paid_at = func.now()
+        owner = db.get(User, order.user_id)
+        if owner:
+            owner.is_paid = True
+        db.commit()
+    finally:
+        db.close()
+
+
+@app.post("/api/payments/create")
+def create_payment(user=Depends(current_user)):
+    if user["is_paid"]:
+        return {"already_paid": True}
+    if not (PAYOS_CLIENT_ID and PAYOS_API_KEY and PAYOS_CHECKSUM_KEY):
+        raise HTTPException(503, "Cổng thanh toán đang được cài đặt, bạn quay lại sau ít phút nhé.")
+    db = SessionLocal()
+    try:
+        order_code = None
+        for _ in range(10):
+            candidate = random.randint(100_000_000, 999_999_999)
+            if not db.get(Order, candidate):
+                order_code = candidate
+                break
+        if order_code is None:
+            raise HTTPException(500, "Không tạo được mã đơn, thử lại sau.")
+        db.add(Order(order_code=order_code, user_id=user["id"], amount=PRICE_VND))
+        db.commit()
+    finally:
+        db.close()
+    description = f"Suno VIP {order_code}"
+    return_url = BASE_URL + "/"
+    cancel_url = BASE_URL + "/"
+    sign_str = (f"amount={PRICE_VND}&cancelUrl={cancel_url}"
+                f"&description={description}&orderCode={order_code}&returnUrl={return_url}")
+    body = {"orderCode": order_code, "amount": PRICE_VND, "description": description,
+            "returnUrl": return_url, "cancelUrl": cancel_url,
+            "signature": payos_sign(sign_str)}
+    try:
+        resp = requests.post(f"{PAYOS_API}/v2/payment-requests", json=body,
+                             headers=payos_headers(), timeout=30)
+        data = resp.json()
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(502, f"Không kết nối được cổng thanh toán: {exc}") from exc
+    if str(data.get("code")) != "00" or not data.get("data"):
+        raise HTTPException(502, f"Cổng thanh toán báo lỗi: {data.get('desc') or data}")
+    pay = data["data"]
+    return {"order_code": order_code, "amount": PRICE_VND,
+            "qr_code": pay.get("qrCode"), "checkout_url": pay.get("checkoutUrl"),
+            "account_number": pay.get("accountNumber"),
+            "account_name": pay.get("accountName"),
+            "description": description}
+
+
+@app.get("/api/payments/status/{order_code}")
+def payment_status(order_code: int, user=Depends(current_user)):
+    db = SessionLocal()
+    try:
+        order = db.get(Order, order_code)
+        if not order or order.user_id != user["id"]:
+            raise HTTPException(404, "Không tìm thấy đơn.")
+        status = order.status
+    finally:
+        db.close()
+    if status != "PAID":
+        # Hoi thang PayOS phong khi webhook cham
+        try:
+            resp = requests.get(f"{PAYOS_API}/v2/payment-requests/{order_code}",
+                                headers=payos_headers(), timeout=15)
+            info = resp.json().get("data") or {}
+            if str(info.get("status", "")).upper() == "PAID":
+                mark_order_paid(order_code)
+                status = "PAID"
+        except Exception:  # noqa: BLE001
+            pass
+    return {"status": status, "is_paid": status == "PAID"}
+
+
+def webhook_signature_valid(payload):
+    data = payload.get("data") or {}
+    signature = payload.get("signature") or ""
+    parts = []
+    for key in sorted(data.keys()):
+        value = data[key]
+        if value is None:
+            value = ""
+        elif isinstance(value, bool):
+            value = str(value).lower()
+        parts.append(f"{key}={value}")
+    return hmac.compare_digest(payos_sign("&".join(parts)), signature)
+
+
+@app.post("/api/payos/webhook")
+async def payos_webhook(request: Request):
+    try:
+        payload = await request.json()
+    except Exception:  # noqa: BLE001
+        return {"success": False}
+    if PAYOS_CHECKSUM_KEY and webhook_signature_valid(payload):
+        data = payload.get("data") or {}
+        if str(data.get("code")) == "00" and data.get("orderCode") is not None:
+            mark_order_paid(data["orderCode"])
+    return {"success": True}
+
+
+def confirm_webhook():
+    if not (PAYOS_CLIENT_ID and PAYOS_API_KEY):
+        return
+    try:
+        requests.post(f"{PAYOS_API}/confirm-webhook",
+                      json={"webhookUrl": BASE_URL + "/api/payos/webhook"},
+                      headers=payos_headers(), timeout=15)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+threading.Thread(target=confirm_webhook, daemon=True).start()
+
+
+@app.get("/", response_class=HTMLResponse)
+def home():
+    return (BASE_DIR / "index.html").read_text(encoding="utf-8")
