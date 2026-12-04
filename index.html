@@ -3,103 +3,329 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Tải nhạc Suno - MP3 / WAV</title>
+<title>Tải nhạc Suno — MP3 / WAV chất lượng gốc</title>
+<script src="https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.min.js"></script>
 <style>
   * { box-sizing: border-box; margin: 0; padding: 0; }
-  body {
-    font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
-    min-height: 100vh;
-    background: linear-gradient(160deg, #1a1033 0%, #2d1b69 55%, #0f0c29 100%);
-    color: #fff;
-    display: flex; align-items: center; justify-content: center;
-    padding: 24px 16px;
-  }
-  .card {
-    width: 100%; max-width: 520px;
-    background: rgba(255,255,255,0.07);
-    border: 1px solid rgba(255,255,255,0.15);
-    border-radius: 20px;
-    padding: 32px 28px;
-    box-shadow: 0 20px 60px rgba(0,0,0,0.5);
-    backdrop-filter: blur(8px);
-  }
-  h1 { font-size: 26px; text-align: center; margin-bottom: 6px; }
-  .sub { text-align: center; color: #c9b8ff; font-size: 14px; margin-bottom: 24px; }
-  label { display: block; font-size: 14px; margin: 14px 0 6px; color: #e6dcff; }
-  input[type=text], select {
-    width: 100%; padding: 12px 14px; font-size: 15px;
-    border-radius: 10px; border: 1px solid rgba(255,255,255,0.25);
-    background: rgba(0,0,0,0.35); color: #fff; outline: none;
-  }
-  input[type=text]:focus, select:focus { border-color: #a78bfa; }
-  select option { color: #111; }
-  button {
-    width: 100%; margin-top: 22px; padding: 14px;
-    font-size: 16px; font-weight: 700; cursor: pointer;
-    border: none; border-radius: 12px; color: #fff;
-    background: linear-gradient(90deg, #7c3aed, #db2777);
-  }
-  button:disabled { opacity: 0.6; cursor: wait; }
-  #msg { margin-top: 16px; font-size: 14px; text-align: center; min-height: 20px; }
-  .ok { color: #86efac; } .err { color: #fca5a5; }
-  .note { margin-top: 18px; font-size: 12px; color: #9d8fd0; text-align: center; line-height: 1.6; }
+  body { font-family: "Segoe UI", Arial, sans-serif; min-height: 100vh;
+         background: linear-gradient(135deg, #2b1055, #7597de); color: #222;
+         display: flex; justify-content: center; padding: 24px 12px 48px; }
+  .card { background: #fff; border-radius: 16px; max-width: 560px; width: 100%;
+          padding: 28px; box-shadow: 0 20px 50px rgba(0,0,0,.35); height: fit-content; }
+  h1 { font-size: 26px; text-align: center; color: #2b1055; }
+  .sub { text-align: center; color: #666; margin: 8px 0 18px; font-size: 14px; }
+  label { font-weight: 600; font-size: 14px; display: block; margin: 12px 0 6px; }
+  input[type=text], input[type=password], input[type=tel] {
+    width: 100%; padding: 12px; border: 2px solid #ddd; border-radius: 10px; font-size: 15px; }
+  input:focus { border-color: #7597de; outline: none; }
+  .fmt { display: flex; gap: 16px; margin: 6px 0 4px; font-size: 15px; }
+  .fmt label { font-weight: 400; margin: 0; display: flex; gap: 6px; align-items: center; }
+  button { width: 100%; padding: 14px; margin-top: 16px; border: 0; border-radius: 10px;
+           background: #6c3fd4; color: #fff; font-size: 17px; font-weight: 700; cursor: pointer; }
+  button:hover { background: #5a2fb8; }
+  button:disabled { background: #aaa; cursor: wait; }
+  button.ghost { background: #eee; color: #333; }
+  .msg { margin-top: 14px; font-size: 14px; text-align: center; min-height: 20px; }
+  .err { color: #c0392b; } .ok { color: #1e8449; }
+  .tabs { display: flex; gap: 8px; margin-bottom: 6px; }
+  .tabs button { margin-top: 0; background: #eee; color: #333; padding: 10px; font-size: 15px; }
+  .tabs button.active { background: #6c3fd4; color: #fff; }
+  .userbar { display: flex; justify-content: space-between; align-items: center;
+             background: #f3efff; border-radius: 10px; padding: 10px 14px; margin-bottom: 8px; font-size: 14px; }
+  .badge { font-weight: 700; padding: 3px 10px; border-radius: 999px; font-size: 12px; }
+  .badge.vip { background: #ffe9a8; color: #7a5b00; }
+  .badge.free { background: #e0e0e0; color: #555; }
+  .linkbtn { background: none; color: #6c3fd4; width: auto; padding: 0; margin: 0;
+             font-size: 13px; text-decoration: underline; font-weight: 600; }
+  #preview { display: none; margin-top: 18px; border: 1px solid #e3ddff; border-radius: 12px; padding: 16px; }
+  #preview h2 { font-size: 19px; color: #2b1055; }
+  #preview .meta { color: #666; font-size: 13px; margin: 4px 0 10px; }
+  #lyrics { white-space: pre-wrap; background: #faf8ff; border-radius: 8px; padding: 12px;
+            font-size: 14px; line-height: 1.55; max-height: 260px; overflow-y: auto; }
+  .modal { display: none; position: fixed; inset: 0; background: rgba(20,10,40,.6);
+           z-index: 50; justify-content: center; align-items: center; padding: 16px; }
+  .modal.open { display: flex; }
+  .modal .box { background: #fff; border-radius: 16px; max-width: 420px; width: 100%;
+                padding: 24px; text-align: center; max-height: 92vh; overflow-y: auto; }
+  .modal h3 { color: #2b1055; margin-bottom: 10px; }
+  .modal p { font-size: 15px; line-height: 1.5; }
+  .price { font-size: 26px; font-weight: 800; color: #6c3fd4; margin: 8px 0; }
+  #qrbox { display: flex; justify-content: center; margin: 12px 0; }
+  #qrbox svg { width: 240px; height: 240px; }
+  .payinfo { font-size: 14px; background: #faf8ff; border-radius: 8px; padding: 10px; line-height: 1.6; }
+  #fade { position: fixed; inset: 0; background: #fff; opacity: 0; pointer-events: none;
+          transition: opacity 1.1s ease; z-index: 99; display: flex; justify-content: center;
+          align-items: center; font-size: 22px; font-weight: 700; color: #2b1055; }
+  #fade.on { opacity: 1; pointer-events: all; }
+  .hidden { display: none !important; }
 </style>
 </head>
 <body>
 <div class="card">
   <h1>🎵 Tải nhạc Suno</h1>
-  <p class="sub">Dán link bài hát Suno rồi tải MP3 / WAV</p>
-  <label for="url">Link bài hát Suno</label>
-  <input id="url" type="text" placeholder="https://suno.com/s/... hoặc https://suno.com/song/...">
-  <label for="fmt">Định dạng</label>
-  <select id="fmt">
-    <option value="mp3">MP3</option>
-    <option value="wav">WAV</option>
-  </select>
-  <button id="btn" onclick="tai()">⬇ Tải xuống</button>
-  <div id="msg"></div>
-  <p class="note">Không cần đăng nhập Suno, không tốn lượt tải của tài khoản.<br>Chỉ tải bài hát của bạn hoặc bài bạn có quyền sử dụng.</p>
+  <p class="sub">Dán link bài hát Suno — tải MP3 / WAV chất lượng gốc</p>
+
+  <!-- ====== AUTH ====== -->
+  <div id="authBox">
+    <div class="tabs">
+      <button id="tabLogin" class="active" onclick="showTab('login')">Đăng nhập</button>
+      <button id="tabRegister" onclick="showTab('register')">Đăng ký</button>
+    </div>
+    <div id="loginForm">
+      <label>Tên đăng nhập</label>
+      <input type="text" id="liUser" autocomplete="username">
+      <label>Mật khẩu</label>
+      <input type="password" id="liPass" autocomplete="current-password">
+      <button onclick="doLogin()">Đăng nhập</button>
+    </div>
+    <div id="regForm" class="hidden">
+      <label>Tên đăng nhập</label>
+      <input type="text" id="rgUser" autocomplete="username" placeholder="vd: nguyenvana">
+      <label>Số điện thoại</label>
+      <input type="tel" id="rgPhone" autocomplete="tel" placeholder="vd: 0912345678">
+      <label>Mật khẩu (ít nhất 6 ký tự)</label>
+      <input type="password" id="rgPass" autocomplete="new-password">
+      <button onclick="doRegister()">Đăng ký tài khoản</button>
+    </div>
+    <div class="msg" id="authMsg"></div>
+  </div>
+
+  <!-- ====== TOOL ====== -->
+  <div id="toolBox" class="hidden">
+    <div class="userbar">
+      <span>👋 <b id="uName"></b> <span id="uBadge" class="badge free"></span></span>
+      <button class="linkbtn" onclick="doLogout()">Đăng xuất</button>
+    </div>
+    <label>Link bài hát Suno</label>
+    <input type="text" id="url" placeholder="https://suno.com/s/… hoặc https://suno.com/song/…">
+    <label>Định dạng</label>
+    <div class="fmt">
+      <label><input type="radio" name="fmt" value="mp3" checked> MP3 (320kbps)</label>
+      <label><input type="radio" name="fmt" value="wav"> WAV (gốc)</label>
+    </div>
+    <button id="mainBtn" onclick="onMain()">Load</button>
+    <div class="msg" id="msg"></div>
+
+    <div id="preview">
+      <h2 id="pvTitle"></h2>
+      <div class="meta" id="pvMeta"></div>
+      <div id="lyrics"></div>
+    </div>
+  </div>
 </div>
+
+<!-- ====== MODAL ỦNG HỘ ====== -->
+<div class="modal" id="supportModal">
+  <div class="box">
+    <h3>🔒 Bài hát đã sẵn sàng!</h3>
+    <p>Hãy ủng hộ <b>200K</b> sau đó dùng <b>vĩnh viễn</b> —<br>
+       tải không giới hạn mọi bài hát, không hỏi lại lần nào nữa.</p>
+    <div class="price">200.000đ / trọn đời</div>
+    <button onclick="startPayment()">OK — Ủng hộ ngay</button>
+    <button class="ghost" onclick="closeModal('supportModal')">Để sau</button>
+  </div>
+</div>
+
+<!-- ====== MODAL THANH TOÁN ====== -->
+<div class="modal" id="payModal">
+  <div class="box">
+    <h3>💳 Quét QR để ủng hộ 200K</h3>
+    <p>Mở app ngân hàng và quét mã QR bên dưới.<br>Web sẽ <b>tự mở khóa</b> ngay khi nhận được tiền.</p>
+    <div id="qrbox"></div>
+    <div class="payinfo" id="payInfo"></div>
+    <div class="msg" id="payMsg">⏳ Đang chờ bạn chuyển khoản…</div>
+    <button class="ghost" onclick="cancelPayment()">Đóng</button>
+  </div>
+</div>
+
+<div id="fade">🎉 Đã mở khóa vĩnh viễn!</div>
+
 <script>
-async function tai() {
-  const url = document.getElementById('url').value.trim();
-  const fmt = document.getElementById('fmt').value;
-  const msg = document.getElementById('msg');
-  const btn = document.getElementById('btn');
-  if (!url) { msg.textContent = 'Vui lòng dán link Suno.'; msg.className = 'err'; return; }
-  msg.textContent = 'Đang tải, vui lòng chờ...'; msg.className = '';
-  btn.disabled = true; btn.textContent = 'Đang tải...';
+let token = localStorage.getItem("suno_token") || "";
+let me = null;
+let loaded = false;       // da Load xong bai hat chua
+let pollTimer = null;
+let currentOrder = null;
+
+const $ = id => document.getElementById(id);
+
+async function api(path, opts = {}) {
+  const headers = Object.assign({}, opts.headers || {});
+  if (token) headers["Authorization"] = "Bearer " + token;
+  if (opts.body) headers["Content-Type"] = "application/json";
+  const res = await fetch(path, Object.assign({}, opts, { headers }));
+  let data = null;
+  try { data = await res.json(); } catch (e) {}
+  if (!res.ok) throw new Error((data && data.detail) || ("Lỗi " + res.status));
+  return data;
+}
+
+function setMsg(el, text, ok) {
+  el.textContent = text || "";
+  el.className = "msg " + (text ? (ok ? "ok" : "err") : "");
+}
+
+/* ---------- Auth ---------- */
+function showTab(which) {
+  $("tabLogin").classList.toggle("active", which === "login");
+  $("tabRegister").classList.toggle("active", which === "register");
+  $("loginForm").classList.toggle("hidden", which !== "login");
+  $("regForm").classList.toggle("hidden", which !== "register");
+  setMsg($("authMsg"), "");
+}
+
+async function doRegister() {
   try {
-    const res = await fetch('/download', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ url, format: fmt })
-    });
+    const data = await api("/api/auth/register", { method: "POST", body: JSON.stringify({
+      username: $("rgUser").value, phone: $("rgPhone").value, password: $("rgPass").value }) });
+    token = data.token; localStorage.setItem("suno_token", token);
+    await refreshMe();
+    setMsg($("msg"), "Đăng ký thành công! Dán link bài hát và bấm Load nhé.", true);
+  } catch (e) { setMsg($("authMsg"), e.message); }
+}
+
+async function doLogin() {
+  try {
+    const data = await api("/api/auth/login", { method: "POST", body: JSON.stringify({
+      username: $("liUser").value, password: $("liPass").value }) });
+    token = data.token; localStorage.setItem("suno_token", token);
+    await refreshMe();
+  } catch (e) { setMsg($("authMsg"), e.message); }
+}
+
+async function doLogout() {
+  try { await api("/api/auth/logout", { method: "POST" }); } catch (e) {}
+  token = ""; me = null; localStorage.removeItem("suno_token");
+  $("authBox").classList.remove("hidden"); $("toolBox").classList.add("hidden");
+}
+
+async function refreshMe() {
+  if (!token) return;
+  try {
+    me = await api("/api/auth/me");
+    $("authBox").classList.add("hidden"); $("toolBox").classList.remove("hidden");
+    $("uName").textContent = me.username;
+    const badge = $("uBadge");
+    if (me.is_paid) { badge.textContent = "⭐ VIP vĩnh viễn"; badge.className = "badge vip"; }
+    else { badge.textContent = "Chưa mở khóa"; badge.className = "badge free"; }
+    if (loaded) $("mainBtn").textContent = "⬇ Download";
+  } catch (e) { token = ""; localStorage.removeItem("suno_token"); }
+}
+
+/* ---------- Load & Download ---------- */
+function fmtDur(s) {
+  if (!s) return "";
+  s = Math.round(s);
+  return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0");
+}
+
+async function onMain() {
+  if (!loaded) return doLoad();
+  if (me && me.is_paid) return doDownload();
+  $("supportModal").classList.add("open");
+}
+
+async function doLoad() {
+  const url = $("url").value.trim();
+  if (!url) { setMsg($("msg"), "Bạn hãy dán link bài hát Suno trước đã."); return; }
+  const btn = $("mainBtn");
+  btn.disabled = true; btn.textContent = "⏳ Đang tải thông tin…";
+  setMsg($("msg"), "");
+  try {
+    const data = await api("/api/preview", { method: "POST", body: JSON.stringify({ url }) });
+    $("pvTitle").textContent = "🎵 " + data.title;
+    $("pvMeta").textContent = (data.artist ? "Tác giả: " + data.artist + "  •  " : "")
+      + (data.duration ? "Thời lượng: " + fmtDur(data.duration) : "");
+    $("lyrics").textContent = data.lyrics || "(Bài hát không có lời / nhạc không lời)";
+    $("preview").style.display = "block";
+    loaded = true;
+    btn.textContent = "⬇ Download";
+    setMsg($("msg"), "Đã Load xong! Bấm Download để tải bài hát.", true);
+  } catch (e) {
+    setMsg($("msg"), e.message);
+    btn.textContent = "Load";
+  } finally { btn.disabled = false; }
+}
+
+$("url").addEventListener("input", () => {
+  loaded = false; $("preview").style.display = "none"; $("mainBtn").textContent = "Load";
+});
+
+async function doDownload() {
+  const btn = $("mainBtn");
+  btn.disabled = true; btn.textContent = "⏳ Đang xử lý…";
+  setMsg($("msg"), "Đang lấy file gốc và chuyển đổi, chờ chút nhé…");
+  try {
+    const fmt = document.querySelector("input[name=fmt]:checked").value;
+    const res = await fetch("/api/download", {
+      method: "POST",
+      headers: { "Authorization": "Bearer " + token, "Content-Type": "application/json" },
+      body: JSON.stringify({ url: $("url").value.trim(), format: fmt }) });
     if (!res.ok) {
-      let detail = 'Tải thất bại.';
-      try { detail = (await res.json()).detail || detail; } catch (e) {}
-      throw new Error(detail);
+      let d = null; try { d = await res.json(); } catch (e) {}
+      throw new Error((d && d.detail) || ("Lỗi " + res.status));
     }
     const blob = await res.blob();
-    const cd = res.headers.get('Content-Disposition') || '';
-    let name = 'suno-track.' + fmt;
-    const m = cd.match(/filename="?([^"]+)"?/);
-    if (m) name = m[1];
-    const a = document.createElement('a');
+    const title = decodeURIComponent(res.headers.get("X-Song-Title") || "Suno song");
+    const a = document.createElement("a");
     a.href = URL.createObjectURL(blob);
-    a.download = name;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    msg.textContent = 'Đã tải xong: ' + name;
-    msg.className = 'ok';
-  } catch (e) {
-    msg.textContent = 'Lỗi: ' + e.message;
-    msg.className = 'err';
-  } finally {
-    btn.disabled = false; btn.textContent = '⬇ Tải xuống';
-  }
+    a.download = title.replace(/[<>:\"\/\\|?*]/g, "_") + "." + fmt;
+    document.body.appendChild(a); a.click(); a.remove();
+    setMsg($("msg"), "✅ Đã tải xong: " + a.download, true);
+  } catch (e) { setMsg($("msg"), e.message); }
+  finally { btn.disabled = false; btn.textContent = "⬇ Download"; }
 }
+
+/* ---------- Thanh toán PayOS ---------- */
+function closeModal(id) { $(id).classList.remove("open"); }
+
+async function startPayment() {
+  closeModal("supportModal");
+  try {
+    const data = await api("/api/payments/create", { method: "POST" });
+    if (data.already_paid) { await refreshMe(); return; }
+    currentOrder = data.order_code;
+    if (data.qr_code) {
+      const qr = qrcode(0, "M");
+      qr.addData(data.qr_code); qr.make();
+      $("qrbox").innerHTML = qr.createSvgTag({ cellSize: 5, margin: 10, scalable: true });
+    } else if (data.checkout_url) {
+      $("qrbox").innerHTML = '<a href="' + data.checkout_url + '" target="_blank">Bấm vào đây để mở trang thanh toán</a>';
+    }
+    $("payInfo").innerHTML =
+      "Số tiền: <b>200.000đ</b><br>" +
+      (data.account_name ? "Chủ tài khoản: <b>" + data.account_name + "</b><br>" : "") +
+      (data.account_number ? "Số tài khoản: <b>" + data.account_number + "</b><br>" : "") +
+      "Nội dung: <b>" + data.description + "</b>";
+    setMsg($("payMsg"), "⏳ Đang chờ bạn chuyển khoản…");
+    $("payModal").classList.add("open");
+    clearInterval(pollTimer);
+    pollTimer = setInterval(checkPayment, 4000);
+  } catch (e) { setMsg($("msg"), e.message); }
+}
+
+async function checkPayment() {
+  if (!currentOrder) return;
+  try {
+    const data = await api("/api/payments/status/" + currentOrder);
+    if (data.is_paid) {
+      clearInterval(pollTimer);
+      closeModal("payModal");
+      await refreshMe();
+      const fade = $("fade");
+      fade.classList.add("on");
+      setTimeout(() => fade.classList.remove("on"), 2400);
+      setMsg($("msg"), "🎉 Tài khoản đã mở khóa vĩnh viễn! Bấm Download để tải bài hát.", true);
+      currentOrder = null;
+    }
+  } catch (e) {}
+}
+
+function cancelPayment() {
+  clearInterval(pollTimer); currentOrder = null; closeModal("payModal");
+}
+
+refreshMe();
 </script>
 </body>
 </html>
