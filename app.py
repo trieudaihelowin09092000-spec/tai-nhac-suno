@@ -21,7 +21,7 @@ import requests
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
-from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
+from fastapi.responses import HTMLResponse, StreamingResponse
 from pydantic import BaseModel
 from sqlalchemy import (Boolean, Column, DateTime, ForeignKey, Integer,
                         String, create_engine, func)
@@ -77,9 +77,6 @@ class Order(Base):
 
 Base.metadata.create_all(engine)
 
-# Cache file da chuyen doi (song+format) de nguoi sau tai gan nhu ngay lap tuc
-CACHE_DIR = Path(tempfile.gettempdir()) / "suno_cache"
-CACHE_DIR.mkdir(parents=True, exist_ok=True)
 # Ve tai xuong dung 1 lan, song 10 phut: {ticket: (het_han, url, format)}
 DOWNLOAD_TICKETS = {}
 
@@ -330,7 +327,7 @@ def download(req: DownloadRequest, user=Depends(current_user)):
                  "X-Song-Title": requests.utils.quote(title)})
 
 
-# ---------------- Tai dang chay (streaming) + cache ----------------
+# ---------------- Tai dang chay (streaming, khong cache) ----------------
 class TicketRequest(BaseModel):
     url: str
     format: str = "mp3"
@@ -347,8 +344,8 @@ def download_ticket(req: TicketRequest, user=Depends(current_user)):
     return {"download_url": f"/api/download-file?t={ticket}"}
 
 
-def stream_convert(session, media_url, key, iv, audio_format, cache_final):
-    """Giai ma dang chay -> ffmpeg -> vua gui cho nguoi dung vua ghi cache."""
+def stream_convert(session, media_url, key, iv, audio_format):
+    """Giai ma dang chay -> ffmpeg -> gui thang cho nguoi dung (khong luu cache)."""
     codec_args = (["-codec:a", "libmp3lame", "-b:a", "320k"]
                   if audio_format == "mp3" else ["-codec:a", "pcm_s16le"])
     proc = subprocess.Popen(
@@ -374,24 +371,16 @@ def stream_convert(session, media_url, key, iv, audio_format, cache_final):
                 pass
 
     threading.Thread(target=pump, daemon=True).start()
-    cache_tmp = cache_final.with_suffix(cache_final.suffix + f".{secrets.token_hex(4)}.tmp")
-    complete = False
     try:
-        with open(cache_tmp, "wb") as cache_file:
-            while True:
-                data = proc.stdout.read(64 * 1024)
-                if not data:
-                    break
-                cache_file.write(data)
-                yield data
-        complete = proc.wait(timeout=30) == 0
+        while True:
+            data = proc.stdout.read(64 * 1024)
+            if not data:
+                break
+            yield data
+        proc.wait(timeout=30)
     finally:
         if proc.poll() is None:
             proc.kill()
-        if complete and cache_tmp.exists() and cache_tmp.stat().st_size > 0:
-            cache_tmp.replace(cache_final)
-        else:
-            cache_tmp.unlink(missing_ok=True)
 
 
 @app.get("/api/download-file")
@@ -413,15 +402,12 @@ def download_file(t: str):
     media_type = "audio/mpeg" if audio_format == "mp3" else "audio/wav"
     headers = {"Content-Disposition": f'attachment; filename="{filename}"',
                "X-Song-Title": requests.utils.quote(title)}
-    cache_final = CACHE_DIR / f"{clip_id}.{audio_format}"
-    if cache_final.exists() and cache_final.stat().st_size > 0:
-        return FileResponse(cache_final, media_type=media_type, headers=headers)
     try:
         key, iv = get_key_iv(session, clip_id)
     except Exception as exc:  # noqa: BLE001
         raise HTTPException(502, f"Tải thất bại: {exc}") from exc
     return StreamingResponse(
-        stream_convert(session, media_url, key, iv, audio_format, cache_final),
+        stream_convert(session, media_url, key, iv, audio_format),
         media_type=media_type, headers=headers)
 
 
