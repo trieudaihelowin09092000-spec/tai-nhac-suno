@@ -260,7 +260,7 @@ async function doDownload() {
     const data = await api("/api/download-ticket", { method: "POST",
       body: JSON.stringify({ url: $("url").value.trim(), format: fmt }) });
     window.location.href = data.download_url;
-    setMsg($("msg"), "✅ Đang tải xuống — xem tiến trình ở thanh tải xuống của trình duyệt nhé. Bài nào đã có người tải rồi thì sẽ xuống gần như ngay!", true);
+    setMsg($("msg"), "✅ Đang tải xuống — xem tiến trình ở thanh tải xuống của trình duyệt nhé!", true);
   } catch (e) { setMsg($("msg"), e.message); }
   finally { btn.disabled = false; btn.textContent = "⬇ Download"; }
 }
