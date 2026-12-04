@@ -253,25 +253,14 @@ $("url").addEventListener("input", () => {
 
 async function doDownload() {
   const btn = $("mainBtn");
-  btn.disabled = true; btn.textContent = "⏳ Đang xử lý…";
-  setMsg($("msg"), "Đang lấy file gốc và chuyển đổi, chờ chút nhé…");
+  btn.disabled = true; btn.textContent = "⏳ Đang bắt đầu tải…";
+  setMsg($("msg"), "");
   try {
     const fmt = document.querySelector("input[name=fmt]:checked").value;
-    const res = await fetch("/api/download", {
-      method: "POST",
-      headers: { "Authorization": "Bearer " + token, "Content-Type": "application/json" },
+    const data = await api("/api/download-ticket", { method: "POST",
       body: JSON.stringify({ url: $("url").value.trim(), format: fmt }) });
-    if (!res.ok) {
-      let d = null; try { d = await res.json(); } catch (e) {}
-      throw new Error((d && d.detail) || ("Lỗi " + res.status));
-    }
-    const blob = await res.blob();
-    const title = decodeURIComponent(res.headers.get("X-Song-Title") || "Suno song");
-    const a = document.createElement("a");
-    a.href = URL.createObjectURL(blob);
-    a.download = title.replace(/[<>:\"\/\\|?*]/g, "_") + "." + fmt;
-    document.body.appendChild(a); a.click(); a.remove();
-    setMsg($("msg"), "✅ Đã tải xong: " + a.download, true);
+    window.location.href = data.download_url;
+    setMsg($("msg"), "✅ Đang tải xuống — xem tiến trình ở thanh tải xuống của trình duyệt nhé. Bài nào đã có người tải rồi thì sẽ xuống gần như ngay!", true);
   } catch (e) { setMsg($("msg"), e.message); }
   finally { btn.disabled = false; btn.textContent = "⬇ Download"; }
 }
