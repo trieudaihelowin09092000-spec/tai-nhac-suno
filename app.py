@@ -161,6 +161,20 @@ def safe_filename(value):
     return re.sub(BAD_CHARS, "_", value).strip(" .") or "suno-song"
 
 
+def content_disposition(filename):
+    """Header tai file: ten ASCII du phong + ten UTF-8 chuan (RFC 5987).
+
+    Header HTTP chi chua duoc ky tu latin-1; ten bai co chu nhu "Đ" se lam
+    server sap (500) neu dua thang vao filename=. filename* giu ten goc.
+    """
+    ascii_name = filename.encode("ascii", "ignore").decode("ascii").strip(" .")
+    if not ascii_name or ascii_name.startswith("."):
+        ascii_name = "suno-song" + ("." + filename.rsplit(".", 1)[-1]
+                                    if "." in filename else "")
+    return (f'attachment; filename="{ascii_name}"; '
+            f"filename*=UTF-8''{requests.utils.quote(filename)}")
+
+
 # ---------------- Auth ----------------
 def hash_password(password, salt=None):
     salt = salt or secrets.token_hex(16)
@@ -323,7 +337,7 @@ def download(req: DownloadRequest, user=Depends(current_user)):
     media_type = "audio/mpeg" if req.format == "mp3" else "audio/wav"
     return StreamingResponse(
         io.BytesIO(audio), media_type=media_type,
-        headers={"Content-Disposition": f'attachment; filename="{filename}"',
+        headers={"Content-Disposition": content_disposition(filename),
                  "X-Song-Title": requests.utils.quote(title)})
 
 
@@ -400,7 +414,7 @@ def download_file(t: str):
     title = data.get("title") or "Suno song"
     filename = f"{safe_filename(title)}.{audio_format}"
     media_type = "audio/mpeg" if audio_format == "mp3" else "audio/wav"
-    headers = {"Content-Disposition": f'attachment; filename="{filename}"',
+    headers = {"Content-Disposition": content_disposition(filename),
                "X-Song-Title": requests.utils.quote(title)}
     try:
         key, iv = get_key_iv(session, clip_id)
